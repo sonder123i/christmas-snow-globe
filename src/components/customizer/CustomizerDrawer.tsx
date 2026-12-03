@@ -22,6 +22,7 @@ interface CustomizerDrawerProps {
   config: GiftConfig;
   theme: ThemePalette;
   mode: TreeDisplayMode;
+  isLite: boolean;
   localPhotos: LocalPhoto[];
   audioStatus: {
     isPlaying: boolean;
@@ -32,6 +33,7 @@ interface CustomizerDrawerProps {
   };
   isGeneratingPoster: boolean;
   onChangeMode: (mode: TreeDisplayMode) => void;
+  onToggleLite: (lite: boolean) => void;
   onSelectTheme: (themeId: ThemeId) => void;
   onUpdateConfig: (patch: Partial<GiftConfig>) => void;
   onSelectTrack: (index: number) => void;
@@ -49,10 +51,12 @@ export function CustomizerDrawer({
   config,
   theme,
   mode,
+  isLite,
   localPhotos,
   audioStatus,
   isGeneratingPoster,
   onChangeMode,
+  onToggleLite,
   onSelectTheme,
   onUpdateConfig,
   onSelectTrack,
@@ -200,10 +204,10 @@ export function CustomizerDrawer({
               </div>
             </div>
 
-            {/* Display Mode */}
+            {/* Display Mode & Performance Quality */}
             <div className="space-y-2">
               <div className="text-xs font-medium" style={{ color: theme.textMuted }}>
-                展示模式
+                展示模式与渲染画质
               </div>
               <div className="flex gap-2">
                 <button
@@ -237,6 +241,40 @@ export function CustomizerDrawer({
                   }
                 >
                   星光漂浮
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => onToggleLite(true)}
+                  className="flex-1 py-1.5 rounded-xl text-[11px] border cursor-pointer transition-all"
+                  style={
+                    isLite
+                      ? {
+                          backgroundColor: 'rgba(255,255,255,0.1)',
+                          borderColor: theme.accentPrimary,
+                          color: theme.accentPrimary,
+                        }
+                      : { borderColor: theme.borderSubtle, color: theme.textMuted }
+                  }
+                >
+                  流畅轻量（省电）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleLite(false)}
+                  className="flex-1 py-1.5 rounded-xl text-[11px] border cursor-pointer transition-all"
+                  style={
+                    !isLite
+                      ? {
+                          backgroundColor: 'rgba(255,255,255,0.1)',
+                          borderColor: theme.accentPrimary,
+                          color: theme.accentPrimary,
+                        }
+                      : { borderColor: theme.borderSubtle, color: theme.textMuted }
+                  }
+                >
+                  高画质辉光特效
                 </button>
               </div>
             </div>

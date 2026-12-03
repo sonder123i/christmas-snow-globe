@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Environment, Lightformer, OrbitControls, Stars } from '@react-three/drei';
-import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
+
+const LazyPostEffects = lazy(() => import('./PostEffects'));
 import type { ThemePalette } from '../../config/themes';
 import type {
   AudioMetrics,
@@ -166,10 +167,11 @@ export function ChristmasTreeScene({
       style={{ background: theme.bgGradient }}
     >
       <Canvas
-        dpr={isLite ? [1, 1.25] : [1, 2]}
+        dpr={isLite ? [1, 1.35] : [1, 2]}
         camera={{ position: [0, 1.5, 22], fov: 45, near: 0.1, far: 160 }}
         gl={{
           antialias: false,
+          powerPreference: isLite ? 'default' : 'high-performance',
           toneMapping: THREE.ACESFilmicToneMapping,
           toneMappingExposure: 1.15,
         }}
@@ -186,7 +188,7 @@ export function ChristmasTreeScene({
         <pointLight position={[-10, 6, -8]} intensity={8} distance={36} decay={2} color="#9fb8ff" />
 
         {/* Procedural reflections for metallic gift boxes, baubles & gold frames */}
-        <Environment resolution={256}>
+        <Environment resolution={isLite ? 64 : 256}>
           <group>
             <Lightformer
               form="circle"
@@ -234,7 +236,7 @@ export function ChristmasTreeScene({
 
         <NightAtmosphere
           theme={theme}
-          snowCount={isLite ? 450 : 1400}
+          snowCount={isLite ? 480 : 1400}
           shakePulse={shakePulse}
         />
 
@@ -247,7 +249,7 @@ export function ChristmasTreeScene({
         <Stars
           radius={110}
           depth={50}
-          count={isLite ? 1500 : 4000}
+          count={isLite ? 1100 : 4000}
           factor={3.5}
           saturation={0}
           fade
@@ -255,15 +257,9 @@ export function ChristmasTreeScene({
         />
 
         {!isLite && (
-          <EffectComposer enableNormalPass={false}>
-            <Bloom
-              luminanceThreshold={0.32}
-              mipmapBlur
-              intensity={0.85}
-              radius={0.65}
-            />
-            <Vignette eskil={false} offset={0.18} darkness={0.78} />
-          </EffectComposer>
+          <Suspense fallback={null}>
+            <LazyPostEffects />
+          </Suspense>
         )}
 
         <OrbitControls

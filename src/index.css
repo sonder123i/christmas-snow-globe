@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --font-display: 'Playfair Display', 'Cormorant Garamond', 'Noto Serif SC', 'Songti SC', Georgia, serif;
-  --font-serif-zh: 'Noto Serif SC', 'Songti SC', 'STSong', 'PingFang SC', serif;
+  --font-display: Georgia, 'Times New Roman', 'Songti SC', 'STSong', 'Noto Serif SC', serif;
+  --font-serif-zh: 'Songti SC', 'STSong', 'Noto Serif SC', Georgia, serif;
   --font-sans: 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
 
   --surface-bg: #0c0a12;

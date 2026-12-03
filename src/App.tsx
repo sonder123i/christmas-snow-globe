@@ -1,9 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Gift, Heart, Music, SlidersHorizontal, Snowflake, Sparkles } from 'lucide-react';
 import { audioEngine } from './audio/AudioEngine';
-import { CustomizerDrawer } from './components/customizer/CustomizerDrawer';
-import { PosterPreviewModal } from './components/customizer/PosterPreviewModal';
-import { BlessingCardModal } from './components/hud/BlessingCardModal';
 import { TopBar } from './components/hud/TopBar';
 import { ChristmasTreeScene } from './components/scene/ChristmasTreeScene';
 import { getThemeDecorDefaults, THEMES } from './config/themes';
@@ -17,8 +14,23 @@ import type {
   TreeDisplayMode,
 } from './types/gift';
 import { deleteLocalPhoto, loadLocalPhotos, saveLocalPhoto } from './utils/localGallery';
-import { generateGiftPoster } from './utils/posterGenerator';
 import { buildShareUrl, readGiftConfigFromSearch } from './utils/shareCodec';
+
+const CustomizerDrawer = lazy(() =>
+  import('./components/customizer/CustomizerDrawer').then((m) => ({
+    default: m.CustomizerDrawer,
+  }))
+);
+const PosterPreviewModal = lazy(() =>
+  import('./components/customizer/PosterPreviewModal').then((m) => ({
+    default: m.PosterPreviewModal,
+  }))
+);
+const BlessingCardModal = lazy(() =>
+  import('./components/hud/BlessingCardModal').then((m) => ({
+    default: m.BlessingCardModal,
+  }))
+);
 
 const GESTURE_LABEL: Record<GestureKind, string> = {
   idle: '等待手势（张手 / 捏合 / 比心）',
@@ -27,11 +39,35 @@ const GESTURE_LABEL: Record<GestureKind, string> = {
   heart: '比心 · 流星雨彩蛋',
 };
 
+function detectInitialLiteMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('lite')) return params.get('lite') !== '0';
+  if (params.has('hd')) return false;
+  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  return coarsePointer || window.innerWidth < 768;
+}
+
+function getInitialGiftConfig(initialLite: boolean): GiftConfig {
+  if (typeof window === 'undefined') return readGiftConfigFromSearch('');
+  const parsed = readGiftConfigFromSearch(window.location.search);
+  const hasSharePayload = new URLSearchParams(window.location.search).has('s');
+  // Apply mobile-friendly default particle density when no custom share URL overrides it
+  if (initialLite && !hasSharePayload) {
+    return {
+      ...parsed,
+      particleCount: 2800,
+      boxCount: 90,
+      bellCount: 100,
+    };
+  }
+  return parsed;
+}
+
 export function App() {
+  const [isLite, setIsLite] = useState<boolean>(() => detectInitialLiteMode());
   const [config, setConfig] = useState<GiftConfig>(() =>
-    typeof window !== 'undefined'
-      ? readGiftConfigFromSearch(window.location.search)
-      : readGiftConfigFromSearch('')
+    getInitialGiftConfig(detectInitialLiteMode())
   );
   const [mode, setMode] = useState<TreeDisplayMode>('tree');
   const [isPointerHolding, setIsPointerHolding] = useState(false);
@@ -51,11 +87,6 @@ export function App() {
   const prevGestureRef = useRef<GestureKind>('idle');
   const userPausedRef = useRef(false);
 
-  const isLite = useMemo(
-    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('lite'),
-    []
-  );
-
   const theme = THEMES[config.theme];
 
   useEffect(() => {
@@ -64,18 +95,35 @@ export function App() {
     });
   }, []);
 
-  // Initialize default track & attempt autoplay on load; if blocked, canvas interaction unlocks it
+  // Stagger audio buffering & autoplay until after first 3D scene mount so initial paint is instant
   useEffect(() => {
     let active = true;
-    void audioEngine.selectTrack(config.track).then(async () => {
+    const isMobileStart = detectInitialLiteMode();
+
+    const startAudioOrWarmup = async () => {
+      if (!active) return;
+      await audioEngine.selectTrack(config.track);
       if (!active || userPausedRef.current) return;
+
+      if (isMobileStart) {
+        // On mobile cellular networks, warm up buffer silently without failing autoplay block
+        audioEngine.warmUp();
+        return;
+      }
+
       const res = await audioEngine.play();
       if (active && res !== 'blocked') {
         setHasStartedAudio(true);
       }
-    });
+    };
+
+    const timer = window.setTimeout(() => {
+      void startAudioOrWarmup();
+    }, isMobileStart ? 850 : 120);
+
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
     // Run once on initial load; subsequent track changes go through handleSelectTrack
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -165,6 +213,7 @@ export function App() {
     if (!snapshot) return;
     setIsGeneratingPoster(true);
     try {
+      const { generateGiftPoster } = await import('./utils/posterGenerator');
       const shareUrl = buildShareUrl(config, window.location.href);
       const url = await generateGiftPoster({
         snapshotDataUrl: snapshot,
@@ -374,43 +423,51 @@ export function App() {
         </nav>
       )}
 
-      {/* Full Customizer & Share Drawer */}
-      <CustomizerDrawer
-        isOpen={!isUiHidden && isCustomizerOpen}
-        config={config}
-        theme={theme}
-        mode={mode}
-        localPhotos={localPhotos}
-        audioStatus={audioStatus}
-        isGeneratingPoster={isGeneratingPoster}
-        onChangeMode={setMode}
-        onSelectTheme={handleSelectTheme}
-        onUpdateConfig={handleUpdateConfig}
-        onSelectTrack={handleSelectTrack}
-        onUploadAudio={handleUploadAudio}
-        onUploadPhotos={handleUploadPhotos}
-        onDeletePhoto={handleDeletePhoto}
-        onGeneratePoster={handleGeneratePoster}
-        onClose={() => setIsCustomizerOpen(false)}
-      />
+      {/* Lazy-loaded Customizer, Blessing Modal & Poster Modal */}
+      <Suspense fallback={null}>
+        {!isUiHidden && isCustomizerOpen && (
+          <CustomizerDrawer
+            isOpen
+            config={config}
+            theme={theme}
+            mode={mode}
+            isLite={isLite}
+            localPhotos={localPhotos}
+            audioStatus={audioStatus}
+            isGeneratingPoster={isGeneratingPoster}
+            onChangeMode={setMode}
+            onToggleLite={setIsLite}
+            onSelectTheme={handleSelectTheme}
+            onUpdateConfig={handleUpdateConfig}
+            onSelectTrack={handleSelectTrack}
+            onUploadAudio={handleUploadAudio}
+            onUploadPhotos={handleUploadPhotos}
+            onDeletePhoto={handleDeletePhoto}
+            onGeneratePoster={handleGeneratePoster}
+            onClose={() => setIsCustomizerOpen(false)}
+          />
+        )}
 
-      {/* Blessing Letter & Local Photo Modal */}
-      <BlessingCardModal
-        isOpen={isBlessingOpen}
-        config={config}
-        theme={theme}
-        localPhotos={localPhotos}
-        selectedPhoto={selectedPhoto}
-        onSelectPhoto={setSelectedPhoto}
-        onClose={() => setIsBlessingOpen(false)}
-      />
+        {(isBlessingOpen || selectedPhoto !== null) && (
+          <BlessingCardModal
+            isOpen={isBlessingOpen}
+            config={config}
+            theme={theme}
+            localPhotos={localPhotos}
+            selectedPhoto={selectedPhoto}
+            onSelectPhoto={setSelectedPhoto}
+            onClose={() => setIsBlessingOpen(false)}
+          />
+        )}
 
-      {/* High-Res Poster Preview Modal */}
-      <PosterPreviewModal
-        posterDataUrl={posterDataUrl}
-        theme={theme}
-        onClose={() => setPosterDataUrl(null)}
-      />
+        {posterDataUrl && (
+          <PosterPreviewModal
+            posterDataUrl={posterDataUrl}
+            theme={theme}
+            onClose={() => setPosterDataUrl(null)}
+          />
+        )}
+      </Suspense>
     </main>
   );
 }

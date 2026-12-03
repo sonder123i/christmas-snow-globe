@@ -85,7 +85,7 @@ export class AudioEngine {
       this.audioEl = new Audio();
       this.audioEl.crossOrigin = 'anonymous';
       this.audioEl.loop = true;
-      this.audioEl.preload = 'auto';
+      this.audioEl.preload = 'none';
       const initialSrc = this.customUrl ?? AUDIO_TRACKS[this.currentTrackIdx]?.src ?? '';
       if (initialSrc) {
         this.audioEl.src = initialSrc;
@@ -162,6 +162,15 @@ export class AudioEngine {
     };
   }
 
+  public warmUp(): void {
+    const el = this.ensureAudioElement();
+    if (!el) return;
+    el.preload = 'auto';
+    if (el.readyState === 0 && el.src) {
+      el.load();
+    }
+  }
+
   public async play(): Promise<'playing' | 'blocked' | 'fallback'> {
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'suspended') {
@@ -171,6 +180,7 @@ export class AudioEngine {
     this.stopFallbackSynth();
 
     if (this.audioEl) {
+      this.audioEl.preload = 'auto';
       const targetSrc = this.customUrl ?? AUDIO_TRACKS[this.currentTrackIdx]?.src ?? '';
       if (targetSrc && !this.audioEl.src.endsWith(targetSrc.replace('./', ''))) {
         this.audioEl.src = targetSrc;
