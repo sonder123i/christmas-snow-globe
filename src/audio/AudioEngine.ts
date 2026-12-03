@@ -66,6 +66,10 @@ export class AudioEngine {
   private muted = false;
   private listeners = new Set<() => void>();
 
+  constructor() {
+    this.ensureAudioElement();
+  }
+
   public subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -73,6 +77,26 @@ export class AudioEngine {
 
   private notify(): void {
     for (const fn of this.listeners) fn();
+  }
+
+  private ensureAudioElement(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.audioEl) {
+      this.audioEl = new Audio();
+      this.audioEl.crossOrigin = 'anonymous';
+      this.audioEl.loop = true;
+      this.audioEl.preload = 'auto';
+      const initialSrc = this.customUrl ?? AUDIO_TRACKS[this.currentTrackIdx]?.src ?? '';
+      if (initialSrc) {
+        this.audioEl.src = initialSrc;
+      }
+      this.audioEl.addEventListener('error', () => {
+        if (this.isPlaying && !this.usingFallbackSynth) {
+          this.startFallbackSynth();
+        }
+      });
+    }
+    return this.audioEl;
   }
 
   private ensureContext(): AudioContext | null {
@@ -106,26 +130,13 @@ export class AudioEngine {
       void this.ctx.resume();
     }
 
-    if (!this.audioEl) {
-      this.audioEl = new Audio();
-      this.audioEl.crossOrigin = 'anonymous';
-      this.audioEl.loop = true;
-      this.audioEl.preload = 'auto';
-      this.audioEl.src = this.customUrl ?? AUDIO_TRACKS[this.currentTrackIdx]?.src ?? '';
-
-      this.audioEl.addEventListener('error', () => {
-        if (this.isPlaying && !this.usingFallbackSynth) {
-          this.startFallbackSynth();
-        }
-      });
-
-      if (this.ctx && this.musicGain && !this.mediaSource) {
-        try {
-          this.mediaSource = this.ctx.createMediaElementSource(this.audioEl);
-          this.mediaSource.connect(this.musicGain);
-        } catch {
-          // Some environments restrict media source creation; fallback still works cleanly
-        }
+    const el = this.ensureAudioElement();
+    if (el && this.ctx && this.musicGain && !this.mediaSource) {
+      try {
+        this.mediaSource = this.ctx.createMediaElementSource(el);
+        this.mediaSource.connect(this.musicGain);
+      } catch {
+        // Some environments restrict media source creation; fallback still works cleanly
       }
     }
 
@@ -152,7 +163,10 @@ export class AudioEngine {
   }
 
   public async play(): Promise<'playing' | 'blocked' | 'fallback'> {
-    this.ensureContext();
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     this.isPlaying = true;
     this.stopFallbackSynth();
 
@@ -217,8 +231,9 @@ export class AudioEngine {
     this.currentTrackIdx = safeIdx;
     this.synthStep = 0;
 
-    if (this.audioEl) {
-      this.audioEl.src = AUDIO_TRACKS[safeIdx].src;
+    const targetSrc = AUDIO_TRACKS[safeIdx].src;
+    if (this.audioEl && !this.audioEl.src.endsWith(targetSrc.replace('./', ''))) {
+      this.audioEl.src = targetSrc;
     }
 
     if (this.isPlaying) {
