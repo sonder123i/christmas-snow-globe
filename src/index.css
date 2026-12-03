@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: 'Playfair Display', 'Cormorant Garamond', 'Noto Serif SC', 'Songti SC', Georgia, serif;
+  --font-serif-zh: 'Noto Serif SC', 'Songti SC', 'STSong', 'PingFang SC', serif;
+  --font-sans: 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+
+  --surface-bg: #0c0a12;
+  --surface-panel: rgba(20, 17, 28, 0.72);
+  --border-subtle: rgba(247, 210, 140, 0.24);
+  --text-primary: #fdf7ec;
+  --text-muted: rgba(253, 247, 236, 0.68);
+  --accent-primary: #f5c97b;
+  --accent-secondary: #e25f6d;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--surface-bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+canvas {
+  touch-action: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-serif-zh {
+  font-family: var(--font-serif-zh);
+}
+
+.glass-panel {
+  background: var(--surface-panel);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-subtle);
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(245, 201, 123, 0.38);
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
