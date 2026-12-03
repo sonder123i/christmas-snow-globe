@@ -141,9 +141,44 @@ export function readGiftConfigFromSearch(search: string): GiftConfig {
   return decodeSharePayload(encoded);
 }
 
-export function buildShareUrl(config: GiftConfig, currentHref: string): string {
+export interface EncryptedBundleRef {
+  id: string;
+  key: string;
+}
+
+const BUNDLE_ID_RE = /^[A-Za-z0-9_-]{16,32}$/;
+const BUNDLE_KEY_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+export function readBundleRefFromLocation(
+  search: string,
+  hash: string
+): EncryptedBundleRef | null {
+  const params = new URLSearchParams(search);
+  const id = params.get('g')?.trim() ?? '';
+  if (!BUNDLE_ID_RE.test(id)) return null;
+
+  const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  const hashParams = new URLSearchParams(cleanHash);
+  const key = hashParams.get('k')?.trim() ?? '';
+  if (!BUNDLE_KEY_RE.test(key)) return null;
+
+  return { id, key };
+}
+
+export function buildShareUrl(
+  config: GiftConfig,
+  currentHref: string,
+  bundleRef?: EncryptedBundleRef | null
+): string {
   const url = new URL(currentHref);
   url.searchParams.set('s', encodeSharePayload(config));
   url.searchParams.delete('lite');
+  if (bundleRef && BUNDLE_ID_RE.test(bundleRef.id) && BUNDLE_KEY_RE.test(bundleRef.key)) {
+    url.searchParams.set('g', bundleRef.id);
+    url.hash = `k=${bundleRef.key}`;
+  } else {
+    url.searchParams.delete('g');
+    url.hash = '';
+  }
   return url.toString();
 }

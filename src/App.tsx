@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Gift, Heart, Music, SlidersHorizontal, Snowflake, Sparkles } from 'lucide-react';
+import { Gift, Heart, Lock, Music, SlidersHorizontal, Snowflake, Sparkles } from 'lucide-react';
 import { audioEngine } from './audio/AudioEngine';
 import { TopBar } from './components/hud/TopBar';
 import { ChristmasTreeScene } from './components/scene/ChristmasTreeScene';
+import { getPhotoVaultBaseUrl } from './config/photoVault';
 import { getThemeDecorDefaults, THEMES } from './config/themes';
 import { useHandGesture } from './hooks/useHandGesture';
 import { useShakeDetector } from './hooks/useShakeDetector';
@@ -13,8 +14,25 @@ import type {
   ThemeId,
   TreeDisplayMode,
 } from './types/gift';
-import { deleteLocalPhoto, loadLocalPhotos, saveLocalPhoto } from './utils/localGallery';
-import { buildShareUrl, readGiftConfigFromSearch } from './utils/shareCodec';
+import {
+  buildEncryptedPhotoBundleFromBlobs,
+  decryptPhotoBundle,
+  fetchEncryptedBundle,
+  peekBundleNeedsPasscode,
+  uploadEncryptedBundle,
+} from './utils/encryptedPhotoShare';
+import {
+  deleteLocalPhoto,
+  loadLocalPhotoBlobs,
+  loadLocalPhotos,
+  saveLocalPhoto,
+} from './utils/localGallery';
+import {
+  buildShareUrl,
+  type EncryptedBundleRef,
+  readBundleRefFromLocation,
+  readGiftConfigFromSearch,
+} from './utils/shareCodec';
 
 const CustomizerDrawer = lazy(() =>
   import('./components/customizer/CustomizerDrawer').then((m) => ({
@@ -29,6 +47,11 @@ const PosterPreviewModal = lazy(() =>
 const BlessingCardModal = lazy(() =>
   import('./components/hud/BlessingCardModal').then((m) => ({
     default: m.BlessingCardModal,
+  }))
+);
+const PasscodePromptModal = lazy(() =>
+  import('./components/hud/PasscodePromptModal').then((m) => ({
+    default: m.PasscodePromptModal,
   }))
 );
 
@@ -78,6 +101,21 @@ export function App() {
   const [shakePulse, setShakePulse] = useState(0);
   const [meteorBurstPulse, setMeteorBurstPulse] = useState(0);
   const [localPhotos, setLocalPhotos] = useState<LocalPhoto[]>([]);
+  const [incomingBundleRef] = useState<EncryptedBundleRef | null>(() =>
+    typeof window !== 'undefined'
+      ? readBundleRefFromLocation(window.location.search, window.location.hash)
+      : null
+  );
+  const [sharedPhotos, setSharedPhotos] = useState<LocalPhoto[] | null>(null);
+  const [sharedPhotoStatus, setSharedPhotoStatus] = useState<
+    'idle' | 'loading' | 'locked' | 'unlocked' | 'error'
+  >(incomingBundleRef ? 'loading' : 'idle');
+  const [sharedPhotoError, setSharedPhotoError] = useState<string | null>(null);
+  const [isPasscodeModalOpen, setIsPasscodeModalOpen] = useState(false);
+  const [isUnlockingSharedPhotos, setIsUnlockingSharedPhotos] = useState(false);
+  const [activeBundleRef, setActiveBundleRef] = useState<EncryptedBundleRef | null>(null);
+  const [isCreatingPhotoShare, setIsCreatingPhotoShare] = useState(false);
+  const [photoShareError, setPhotoShareError] = useState<string | null>(null);
   const [selectedPhoto, setSelectedPhoto] = useState<LocalPhoto | null>(null);
   const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
   const [isGeneratingPoster, setIsGeneratingPoster] = useState(false);
@@ -86,8 +124,11 @@ export function App() {
   const captureSnapshotRef = useRef<(() => string | null) | null>(null);
   const prevGestureRef = useRef<GestureKind>('idle');
   const userPausedRef = useRef(false);
+  const encryptedBufferRef = useRef<ArrayBuffer | null>(null);
+  const sharedPhotosRef = useRef<LocalPhoto[] | null>(null);
 
   const theme = THEMES[config.theme];
+  const displayPhotos = sharedPhotos ?? localPhotos;
 
   useEffect(() => {
     return audioEngine.subscribe(() => {
@@ -128,6 +169,87 @@ export function App() {
     // Run once on initial load; subsequent track changes go through handleSelectTrack
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const replaceSharedPhotos = useCallback((next: LocalPhoto[] | null) => {
+    const prev = sharedPhotosRef.current;
+    if (prev) {
+      for (const item of prev) URL.revokeObjectURL(item.url);
+    }
+    sharedPhotosRef.current = next;
+    setSharedPhotos(next);
+  }, []);
+
+  const applyDecryptedBundle = useCallback(
+    (items: Array<{ name: string; blob: Blob }>) => {
+      const baseTs = Date.now();
+      const photos: LocalPhoto[] = items.map((item, idx) => ({
+        id: `shared-${baseTs}-${idx}`,
+        name: item.name,
+        createdAt: baseTs + idx,
+        url: URL.createObjectURL(item.blob),
+      }));
+      replaceSharedPhotos(photos);
+      setSharedPhotoStatus('unlocked');
+      setSharedPhotoError(null);
+      setIsPasscodeModalOpen(false);
+    },
+    [replaceSharedPhotos]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (sharedPhotosRef.current) {
+        for (const item of sharedPhotosRef.current) URL.revokeObjectURL(item.url);
+        sharedPhotosRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!incomingBundleRef) return;
+    let active = true;
+    const loadShared = async () => {
+      try {
+        const buf = await fetchEncryptedBundle(getPhotoVaultBaseUrl(), incomingBundleRef.id);
+        if (!active) return;
+        encryptedBufferRef.current = buf;
+        if (peekBundleNeedsPasscode(buf)) {
+          setSharedPhotoStatus('locked');
+          setIsPasscodeModalOpen(true);
+          return;
+        }
+        const decrypted = await decryptPhotoBundle(buf, incomingBundleRef.key);
+        if (!active) return;
+        applyDecryptedBundle(decrypted);
+      } catch (err) {
+        if (!active) return;
+        setSharedPhotoStatus('error');
+        setSharedPhotoError(err instanceof Error ? err.message : '私密照片读取失败');
+      }
+    };
+    void loadShared();
+    return () => {
+      active = false;
+    };
+  }, [incomingBundleRef, applyDecryptedBundle]);
+
+  const handleSubmitPasscode = useCallback(
+    async (passcode: string) => {
+      const buf = encryptedBufferRef.current;
+      if (!buf || !incomingBundleRef) return;
+      setIsUnlockingSharedPhotos(true);
+      setSharedPhotoError(null);
+      try {
+        const decrypted = await decryptPhotoBundle(buf, incomingBundleRef.key, passcode);
+        applyDecryptedBundle(decrypted);
+      } catch (err) {
+        setSharedPhotoError(err instanceof Error ? err.message : '暗号验证失败');
+      } finally {
+        setIsUnlockingSharedPhotos(false);
+      }
+    },
+    [incomingBundleRef, applyDecryptedBundle]
+  );
 
   useEffect(() => {
     let active = true;
@@ -193,20 +315,58 @@ export function App() {
     void audioEngine.loadCustomFile(file);
   }, []);
 
-  const handleUploadPhotos = useCallback(async (files: FileList) => {
-    const valid = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    const saved = await Promise.all(valid.map((file) => saveLocalPhoto(file)));
-    setLocalPhotos((prev) => [...prev, ...saved]);
-  }, []);
+  const handleUploadPhotos = useCallback(
+    async (files: FileList) => {
+      const valid = Array.from(files).filter((f) => f.type.startsWith('image/'));
+      const saved = await Promise.all(valid.map((file) => saveLocalPhoto(file)));
+      replaceSharedPhotos(null);
+      setActiveBundleRef(null);
+      setPhotoShareError(null);
+      setLocalPhotos((prev) => [...prev, ...saved]);
+    },
+    [replaceSharedPhotos]
+  );
 
-  const handleDeletePhoto = useCallback(async (id: string) => {
-    await deleteLocalPhoto(id);
-    setLocalPhotos((prev) => {
-      const target = prev.find((p) => p.id === id);
-      if (target) URL.revokeObjectURL(target.url);
-      return prev.filter((p) => p.id !== id);
-    });
-  }, []);
+  const handleDeletePhoto = useCallback(
+    async (id: string) => {
+      await deleteLocalPhoto(id);
+      replaceSharedPhotos(null);
+      setActiveBundleRef(null);
+      setPhotoShareError(null);
+      setLocalPhotos((prev) => {
+        const target = prev.find((p) => p.id === id);
+        if (target) URL.revokeObjectURL(target.url);
+        return prev.filter((p) => p.id !== id);
+      });
+    },
+    [replaceSharedPhotos]
+  );
+
+  const handleCreateEncryptedPhotoShare = useCallback(
+    async (passcode: string, ttlDays: 7 | 30): Promise<string | null> => {
+      setIsCreatingPhotoShare(true);
+      setPhotoShareError(null);
+      try {
+        const storedRows = await loadLocalPhotoBlobs();
+        const activeIds = new Set(localPhotos.map((p) => p.id));
+        const items = storedRows
+          .filter((row) => activeIds.has(row.id))
+          .map((row) => ({ blob: row.blob, name: row.name }));
+
+        const bundle = await buildEncryptedPhotoBundleFromBlobs(items, passcode);
+        const uploaded = await uploadEncryptedBundle(getPhotoVaultBaseUrl(), bundle.payload, ttlDays);
+        const nextRef: EncryptedBundleRef = { id: uploaded.id, key: bundle.urlKey };
+        setActiveBundleRef(nextRef);
+        return buildShareUrl(config, window.location.href, nextRef);
+      } catch (err) {
+        setPhotoShareError(err instanceof Error ? err.message : '私密照片加密上传失败');
+        return null;
+      } finally {
+        setIsCreatingPhotoShare(false);
+      }
+    },
+    [config, localPhotos]
+  );
 
   const handleGeneratePoster = useCallback(async () => {
     const snapshot = captureSnapshotRef.current?.();
@@ -214,7 +374,9 @@ export function App() {
     setIsGeneratingPoster(true);
     try {
       const { generateGiftPoster } = await import('./utils/posterGenerator');
-      const shareUrl = buildShareUrl(config, window.location.href);
+      const bundleForPoster =
+        activeBundleRef ?? (localPhotos.length === 0 ? incomingBundleRef : null);
+      const shareUrl = buildShareUrl(config, window.location.href, bundleForPoster);
       const url = await generateGiftPoster({
         snapshotDataUrl: snapshot,
         config,
@@ -225,7 +387,7 @@ export function App() {
     } finally {
       setIsGeneratingPoster(false);
     }
-  }, [config, theme]);
+  }, [activeBundleRef, config, incomingBundleRef, localPhotos.length, theme]);
 
   const registerCapture = useCallback((fn: (() => string | null) | null) => {
     captureSnapshotRef.current = fn;
@@ -264,7 +426,7 @@ export function App() {
           shakePulse={shakePulse}
           meteorBurstPulse={meteorBurstPulse}
           handState={handState}
-          localPhotos={localPhotos}
+          localPhotos={displayPhotos}
           getAudioMetrics={getAudioMetrics}
           onRegisterCapture={registerCapture}
         />
@@ -332,7 +494,35 @@ export function App() {
 
       {/* Subtle hint line above bottom dock */}
       {!isUiHidden && !isCustomizerOpen && (
-        <div className="fixed bottom-28 sm:bottom-[4.65rem] inset-x-0 z-10 flex justify-center pointer-events-none px-4">
+        <div className="fixed bottom-28 sm:bottom-[4.65rem] inset-x-0 z-10 flex flex-col items-center gap-1.5 pointer-events-none px-4">
+          {sharedPhotoStatus === 'locked' && !isPasscodeModalOpen && (
+            <button
+              type="button"
+              onClick={() => setIsPasscodeModalOpen(true)}
+              className="pointer-events-auto text-xs font-medium px-3.5 py-1.5 rounded-full bg-black/65 backdrop-blur-md border flex items-center gap-1.5 cursor-pointer hover:bg-black/80"
+              style={{ borderColor: theme.accentPrimary, color: theme.accentPrimary }}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>输入暗号解锁专属 3D 照片墙</span>
+            </button>
+          )}
+          {sharedPhotoStatus === 'loading' && (
+            <span
+              className="text-[11px] px-3 py-1 rounded-full bg-black/60 border"
+              style={{ color: theme.accentPrimary, borderColor: theme.borderSubtle }}
+            >
+              正在加载端到端加密照片…
+            </span>
+          )}
+          {sharedPhotoStatus === 'error' && sharedPhotoError && !isPasscodeModalOpen && (
+            <span
+              role="status"
+              className="text-[11px] px-3 py-1 rounded-full bg-black/65 border text-rose-300"
+              style={{ borderColor: 'rgba(253,164,175,0.35)' }}
+            >
+              {sharedPhotoError}
+            </span>
+          )}
           <span
             className="text-[11px] tracking-wider text-center px-3 py-1 rounded-full bg-black/45 backdrop-blur-sm border"
             style={{ color: theme.textMuted, borderColor: 'rgba(255,255,255,0.08)' }}
@@ -433,6 +623,9 @@ export function App() {
             mode={mode}
             isLite={isLite}
             localPhotos={localPhotos}
+            activeBundleRef={activeBundleRef}
+            isCreatingPhotoShare={isCreatingPhotoShare}
+            photoShareError={photoShareError}
             audioStatus={audioStatus}
             isGeneratingPoster={isGeneratingPoster}
             onChangeMode={setMode}
@@ -443,6 +636,7 @@ export function App() {
             onUploadAudio={handleUploadAudio}
             onUploadPhotos={handleUploadPhotos}
             onDeletePhoto={handleDeletePhoto}
+            onCreateEncryptedPhotoShare={handleCreateEncryptedPhotoShare}
             onGeneratePoster={handleGeneratePoster}
             onClose={() => setIsCustomizerOpen(false)}
           />
@@ -453,10 +647,22 @@ export function App() {
             isOpen={isBlessingOpen}
             config={config}
             theme={theme}
-            localPhotos={localPhotos}
+            localPhotos={displayPhotos}
             selectedPhoto={selectedPhoto}
             onSelectPhoto={setSelectedPhoto}
             onClose={() => setIsBlessingOpen(false)}
+          />
+        )}
+
+        {isPasscodeModalOpen && (
+          <PasscodePromptModal
+            isOpen={isPasscodeModalOpen}
+            senderName={config.from}
+            theme={theme}
+            isUnlocking={isUnlockingSharedPhotos}
+            errorMessage={sharedPhotoError}
+            onSubmitPasscode={handleSubmitPasscode}
+            onClose={() => setIsPasscodeModalOpen(false)}
           />
         )}
 

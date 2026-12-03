@@ -8,3 +8,5 @@ dist-ssr/
 .DS_Store
 Thumbs.db
 public/mediapipe/
+worker/node_modules/
+worker/.cloudflare/

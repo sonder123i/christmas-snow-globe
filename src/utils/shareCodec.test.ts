@@ -4,6 +4,7 @@ import {
   decodeSharePayload,
   DEFAULT_GIFT_CONFIG,
   encodeSharePayload,
+  readBundleRefFromLocation,
   readGiftConfigFromSearch,
 } from './shareCodec';
 
@@ -82,5 +83,29 @@ describe('shareCodec', () => {
     expect(decoded.boxCount).toBe(0);
     expect(decoded.bellCount).toBe(600);
     expect(decoded.particleColor1).toBe('#9bf0bc');
+  });
+
+  it('places encrypted bundle id in ?g and decryption key strictly in #k fragment', () => {
+    const bundleRef = {
+      id: 'AbCdEfGh12345678_-',
+      key: 'secretUrlKey_1234567890abcd',
+    };
+    const shareUrl = buildShareUrl(
+      DEFAULT_GIFT_CONFIG,
+      'https://example.github.io/christmas-tree/?s=old&g=stale#k=oldkey',
+      bundleRef
+    );
+    const parsed = new URL(shareUrl);
+
+    expect(parsed.searchParams.get('g')).toBe(bundleRef.id);
+    expect(parsed.searchParams.has('k')).toBe(false);
+    expect(parsed.hash).toBe(`#k=${bundleRef.key}`);
+    expect(readBundleRefFromLocation(parsed.search, parsed.hash)).toEqual(bundleRef);
+
+    const strippedUrl = buildShareUrl(DEFAULT_GIFT_CONFIG, shareUrl);
+    const parsedStripped = new URL(strippedUrl);
+    expect(parsedStripped.searchParams.has('g')).toBe(false);
+    expect(parsedStripped.hash).toBe('');
+    expect(readBundleRefFromLocation(parsedStripped.search, parsedStripped.hash)).toBeNull();
   });
 });

@@ -3,10 +3,12 @@ import {
   Check,
   Copy,
   ImagePlus,
+  Lock,
   Music,
   Palette,
   RotateCcw,
   Share2,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -15,7 +17,7 @@ import {
 import { AUDIO_TRACKS } from '../../config/audioTracks';
 import { getThemeDecorDefaults, THEME_LIST, type ThemePalette } from '../../config/themes';
 import type { GiftConfig, LocalPhoto, ThemeId, TreeDisplayMode } from '../../types/gift';
-import { buildShareUrl } from '../../utils/shareCodec';
+import { buildShareUrl, type EncryptedBundleRef } from '../../utils/shareCodec';
 
 interface CustomizerDrawerProps {
   isOpen: boolean;
@@ -24,6 +26,9 @@ interface CustomizerDrawerProps {
   mode: TreeDisplayMode;
   isLite: boolean;
   localPhotos: LocalPhoto[];
+  activeBundleRef: EncryptedBundleRef | null;
+  isCreatingPhotoShare: boolean;
+  photoShareError: string | null;
   audioStatus: {
     isPlaying: boolean;
     trackIndex: number;
@@ -40,6 +45,7 @@ interface CustomizerDrawerProps {
   onUploadAudio: (file: File) => void;
   onUploadPhotos: (files: FileList) => void;
   onDeletePhoto: (id: string) => void;
+  onCreateEncryptedPhotoShare: (passcode: string, ttlDays: 7 | 30) => Promise<string | null>;
   onGeneratePoster: () => void;
   onClose: () => void;
 }
@@ -53,6 +59,9 @@ export function CustomizerDrawer({
   mode,
   isLite,
   localPhotos,
+  activeBundleRef,
+  isCreatingPhotoShare,
+  photoShareError,
   audioStatus,
   isGeneratingPoster,
   onChangeMode,
@@ -63,28 +72,51 @@ export function CustomizerDrawer({
   onUploadAudio,
   onUploadPhotos,
   onDeletePhoto,
+  onCreateEncryptedPhotoShare,
   onGeneratePoster,
   onClose,
 }: CustomizerDrawerProps) {
   const [activeTab, setActiveTab] = useState<TabKey>('decor');
   const [copied, setCopied] = useState(false);
+  const [copiedPhotoShare, setCopiedPhotoShare] = useState(false);
+  const [sharePasscode, setSharePasscode] = useState('');
+  const [shareTtlDays, setShareTtlDays] = useState<7 | 30>(30);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
-  const shareUrl =
+  const baseShareUrl =
     typeof window !== 'undefined' ? buildShareUrl(config, window.location.href) : '';
+  const activePhotoShareUrl =
+    typeof window !== 'undefined' && activeBundleRef
+      ? buildShareUrl(config, window.location.href, activeBundleRef)
+      : '';
+
+  const copyTextWithFallback = async (text: string, label: string, onSuccess: () => void) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onSuccess();
+    } catch {
+      window.prompt(label, text);
+    }
+  };
 
   const handleCopyShareUrl = async () => {
-    if (!shareUrl) return;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
+    if (!baseShareUrl) return;
+    await copyTextWithFallback(baseShareUrl, '请复制你的专属祝福链接：', () => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
-    } catch {
-      window.prompt('请复制你的专属祝福链接：', shareUrl);
-    }
+    });
+  };
+
+  const handleEncryptAndCopyPhotos = async () => {
+    const url = await onCreateEncryptedPhotoShare(sharePasscode, shareTtlDays);
+    if (!url) return;
+    await copyTextWithFallback(url, '请复制含私密照片的专属分享链接：', () => {
+      setCopiedPhotoShare(true);
+      window.setTimeout(() => setCopiedPhotoShare(false), 2600);
+    });
   };
 
   return (
@@ -528,17 +560,140 @@ export function CustomizerDrawer({
                 <span>生成专属祝福链接</span>
               </div>
               <p className="text-xs leading-relaxed" style={{ color: theme.textMuted }}>
-                收件人、祝福语、主题配色、粒子与挂件设置均已压缩编码进链接，发送给朋友打开即可还原你的专属圣诞树。
+                收件人、祝福语、主题配色、粒子与挂件设置会压缩进链接；若下方已上传照片，可一键生成端到端加密的私密照片分享链接。
               </p>
+
+              {localPhotos.length > 0 && (
+                <div
+                  className="p-3 rounded-xl bg-black/30 border space-y-2.5"
+                  style={{ borderColor: theme.accentPrimary }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium flex items-center gap-1.5" style={{ color: theme.accentPrimary }}>
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>端到端加密照片分享（{Math.min(localPhotos.length, 9)} 张）</span>
+                    </span>
+                    <span className="text-[10px]" style={{ color: theme.textMuted }}>
+                      AES-256-GCM
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="share-photo-passcode" className="flex items-center gap-1 text-[11px]" style={{ color: theme.textMuted }}>
+                      <Lock className="w-3 h-3" />
+                      <span>解锁暗号（选填，不上传服务器）</span>
+                    </label>
+                    <input
+                      id="share-photo-passcode"
+                      type="text"
+                      maxLength={48}
+                      value={sharePasscode}
+                      onChange={(e) => setSharePasscode(e.target.value)}
+                      placeholder="留空则凭链接直接解密查看"
+                      className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/35 border outline-none focus:ring-1"
+                      style={{ borderColor: theme.borderSubtle, color: theme.textPrimary }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px]" style={{ color: theme.textMuted }}>
+                    <span>云端密文自动销毁时间</span>
+                    <div className="flex items-center gap-1">
+                      {([30, 7] as const).map((days) => {
+                        const active = shareTtlDays === days;
+                        return (
+                          <button
+                            key={days}
+                            type="button"
+                            onClick={() => setShareTtlDays(days)}
+                            className="px-2 py-0.5 rounded-md border cursor-pointer transition-colors"
+                            style={{
+                              borderColor: active ? theme.accentPrimary : theme.borderSubtle,
+                              color: active ? theme.accentPrimary : theme.textMuted,
+                              backgroundColor: active ? 'rgba(255,255,255,0.08)' : 'transparent',
+                            }}
+                          >
+                            {days} 天
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isCreatingPhotoShare}
+                    onClick={handleEncryptAndCopyPhotos}
+                    className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-transform active:scale-98 disabled:opacity-60"
+                    style={{ backgroundColor: theme.accentPrimary, color: '#14111c' }}
+                  >
+                    {copiedPhotoShare ? (
+                      <Check className="w-4 h-4" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isCreatingPhotoShare
+                        ? '正在本地压缩并加密上传…'
+                        : copiedPhotoShare
+                          ? '已加密并复制私密分享链接'
+                          : activeBundleRef
+                            ? '重新加密或复制私密照片链接'
+                            : '加密上传照片并复制私密链接'}
+                    </span>
+                  </button>
+
+                  {activePhotoShareUrl && (
+                    <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: '#86efac' }}>
+                      <span>密钥仅存在链接 #k= 后，服务器无法查看原文</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyTextWithFallback(
+                            activePhotoShareUrl,
+                            '请复制含私密照片的专属分享链接：',
+                            () => {
+                              setCopiedPhotoShare(true);
+                              window.setTimeout(() => setCopiedPhotoShare(false), 2600);
+                            }
+                          )
+                        }
+                        className="underline shrink-0 cursor-pointer"
+                      >
+                        再次复制
+                      </button>
+                    </div>
+                  )}
+
+                  {photoShareError && (
+                    <p role="alert" className="text-[11px] text-rose-300 leading-snug">
+                      {photoShareError}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <button
                 type="button"
                 onClick={handleCopyShareUrl}
                 className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-transform active:scale-98"
-                style={{ backgroundColor: theme.accentPrimary, color: '#14111c' }}
+                style={
+                  localPhotos.length > 0
+                    ? {
+                        border: `1px solid ${theme.borderSubtle}`,
+                        color: theme.textPrimary,
+                        backgroundColor: 'rgba(255,255,255,0.04)',
+                      }
+                    : { backgroundColor: theme.accentPrimary, color: '#14111c' }
+                }
               >
                 {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                <span>{copied ? '已复制专属祝福链接' : '复制专属分享链接'}</span>
+                <span>
+                  {copied
+                    ? '已复制专属祝福链接'
+                    : localPhotos.length > 0
+                      ? '仅复制树与祝福链接（不含照片）'
+                      : '复制专属分享链接'}
+                </span>
               </button>
 
               <button
@@ -549,7 +704,13 @@ export function CustomizerDrawer({
                 style={{ borderColor: theme.accentPrimary, color: theme.accentPrimary }}
               >
                 <Sparkles className="w-4 h-4" />
-                <span>{isGeneratingPoster ? '正在合成高清海报…' : '生成纪念海报（带二维码）'}</span>
+                <span>
+                  {isGeneratingPoster
+                    ? '正在合成高清海报…'
+                    : activeBundleRef
+                      ? '生成纪念海报（二维码含私密照片）'
+                      : '生成纪念海报（带二维码）'}
+                </span>
               </button>
             </div>
 

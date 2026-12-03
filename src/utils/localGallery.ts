@@ -29,10 +29,12 @@ function openGalleryDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadLocalPhotos(): Promise<LocalPhoto[]> {
+export async function loadLocalPhotoBlobs(): Promise<
+  Array<{ id: string; name: string; createdAt: number; blob: Blob }>
+> {
   try {
     const db = await openGalleryDb();
-    return await new Promise<LocalPhoto[]>((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
       const req = store.getAll();
@@ -40,14 +42,7 @@ export async function loadLocalPhotos(): Promise<LocalPhoto[]> {
         db.close();
         const rows = (req.result as StoredPhotoRecord[]) || [];
         rows.sort((a, b) => a.createdAt - b.createdAt);
-        resolve(
-          rows.map((row) => ({
-            id: row.id,
-            name: row.name,
-            createdAt: row.createdAt,
-            url: URL.createObjectURL(row.blob),
-          }))
-        );
+        resolve(rows);
       };
       req.onerror = () => {
         db.close();
@@ -57,6 +52,16 @@ export async function loadLocalPhotos(): Promise<LocalPhoto[]> {
   } catch {
     return [];
   }
+}
+
+export async function loadLocalPhotos(): Promise<LocalPhoto[]> {
+  const rows = await loadLocalPhotoBlobs();
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    createdAt: row.createdAt,
+    url: URL.createObjectURL(row.blob),
+  }));
 }
 
 export async function saveLocalPhoto(file: File): Promise<LocalPhoto> {
